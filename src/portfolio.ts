@@ -75,7 +75,7 @@ async function allocate(token: string) {
   return name;
 }
 const allowed =
-  /^\/api\/(portfolio\/socket|auth\/login|logout|orders|favorites\/(check|remove)|driver\/availability|driver\/orders\/\d+\/(offers|decline)|orders\/\d+\/(confirm|messages|actions|cancel-pending|publish|rating|favorite)|notifications\/\d+\/read|admin\/settlements\/\d+\/decision)$/;
+  /^\/api\/(portfolio\/socket|identity\/inspect|auth\/login|logout|orders|favorites\/(check|remove)|driver\/availability|driver\/orders\/\d+\/(offers|decline)|orders\/\d+\/(confirm|messages|actions|cancel-pending|publish|rating|favorite)|notifications\/\d+\/read|admin\/settlements\/\d+\/decision)$/;
 export const phrases = ['أنا في الطريق', 'أنتظرك عند ميدان المحطة', 'وصلت، شكرًا لك', 'تمام، شكرًا'];
 function sanitize(req: Request) {
   const b = req.body;

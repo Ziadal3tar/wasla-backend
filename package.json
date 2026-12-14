@@ -17,14 +17,14 @@
     "admin": "tsx src/admin.ts",
     "e2e": "npm --prefix ../wasla-frontend run build -- --configuration development --output-path ../dist/e2e && tsx test/browser.ts && tsx test/reminder-browser.ts && tsx test/addresses-browser.ts && npm run e2e:trust && tsx test/identity-browser.ts && tsx test/dr-browser.ts && tsx test/push-browser.ts && tsx test/pwa-browser.ts && tsx test/final-audit-browser.ts",
     "e2e:trust": "npm --prefix ../wasla-frontend run build -- --output-path ../dist/trust-prod && tsx test/trust-browser.ts",
-    "check": "tsc --noEmit --target ES2023 --module NodeNext --strict --skipLibCheck test/auth.test.ts test/orders.test.ts test/offers.test.ts test/cancel.test.ts test/deadlines.test.ts test/dashboard.test.ts test/addresses.test.ts test/trust.test.ts test/identity.test.ts test/backup.test.ts test/legacy-backup.test.ts test/direct.test.ts test/discipline.test.ts test/tickets.test.ts test/communication.test.ts test/execution.test.ts test/finance.test.ts test/browser.ts test/reminder-browser.ts test/addresses-browser.ts test/trust-browser.ts test/identity-browser.ts test/dr-browser.ts src/seed.ts src/server.ts src/dr.ts src/migrate.ts src/admin.ts test/push.test.ts test/push-browser.ts src/setup-push.ts test/pwa-browser.ts test/administration.test.ts test/final-audit-browser.ts test/access.test.ts test/load.ts src/operator.ts src/maintenance.ts test/production.ts test/portfolio-browser.ts",
+    "check": "tsc --noEmit --target ES2023 --module NodeNext --strict --skipLibCheck test/auth.test.ts test/orders.test.ts test/offers.test.ts test/cancel.test.ts test/deadlines.test.ts test/dashboard.test.ts test/addresses.test.ts test/trust.test.ts test/identity.test.ts test/backup.test.ts test/legacy-backup.test.ts test/direct.test.ts test/discipline.test.ts test/tickets.test.ts test/communication.test.ts test/execution.test.ts test/finance.test.ts test/browser.ts test/reminder-browser.ts test/addresses-browser.ts test/trust-browser.ts test/identity-browser.ts test/dr-browser.ts src/seed.ts src/server.ts src/dr.ts src/migrate.ts src/admin.ts test/push.test.ts test/push-browser.ts src/setup-push.ts test/pwa-browser.ts test/administration.test.ts test/final-audit-browser.ts test/access.test.ts test/load.ts src/operator.ts src/maintenance.ts test/production.ts test/portfolio-browser.ts test/portfolio-live.ts",
     "push:setup": "tsx src/setup-push.ts",
     "e2e:push": "npm --prefix ../wasla-frontend run build -- --output-path ../dist/trust-prod && tsx test/push-browser.ts && tsx test/pwa-browser.ts",
     "e2e:audit": "npm --prefix ../wasla-frontend run build -- --output-path ../dist/audit-prod && tsx test/final-audit-browser.ts --standalone",
     "test:ops": "npm run build && tsx test/production.ts",
     "portfolio:seed": "npm run build && node portfolio.mjs --seed",
     "portfolio": "npm run build && node portfolio.mjs",
-    "e2e:portfolio": "tsx test/portfolio-browser.ts",
+    "e2e:portfolio": "tsx test/portfolio-browser.ts && tsx test/portfolio-live.ts",
     "initialize:cloud": "npm run build && node dist/initialize-portfolio.js"
   },
   "dependencies": {

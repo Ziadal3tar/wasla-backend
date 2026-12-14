@@ -12,7 +12,7 @@ page.on('response', (r) => {
 page.setDefaultTimeout(25000);
 let sockets = 0;
 page.on('console', (m) => {
-  if (m.type() === 'error') console.log('console error', m.text().split('?')[0].slice(0, 90));
+  if (m.type() === 'error') errors.push(m.text().split('?')[0].slice(0, 90));
 });
 page.on('websocket', (socket) =>
   socket.on('framereceived', ({ payload }) => {
@@ -45,6 +45,14 @@ try {
   await page.reload();
   await page.locator('.order-card').first().waitFor();
   await shot('orders');
+  const docs = await (await page.request.get(origin + '/api/identity')).json();
+  assert.equal(docs[0].state, 'pending');
+  const image = await page.request.post(origin + '/api/identity/inspect', {
+    headers: { Origin: origin },
+    data: { id: docs[0].id },
+  });
+  assert.equal(image.status(), 200);
+  assert.ok((await image.json()).data.length > 50);
   const old = await page.context().storageState();
   await go('/request/ride');
   for (const [k, v] of Object.entries({
@@ -119,6 +127,15 @@ try {
       path,
     );
   }
+  assert.equal(
+    (
+      await page.request.post(origin + '/api/admin/settlements/2/decision', {
+        headers,
+        data: { approved: false, reason: 'تجربة' },
+      })
+    ).status(),
+    200,
+  );
   const visitor = await browser.newContext();
   const cfg = await (await visitor.request.get(origin + '/api/portfolio')).json();
   const { phone, password } = cfg.visitors[0];
@@ -128,8 +145,15 @@ try {
   );
   assert.equal((await visitor.request.get(origin + '/api/orders/' + id)).status(), 404);
   assert.equal((await visitor.request.get(origin + '/api/admin/orders')).status(), 403);
+  await click('تبديل الحساب');
+  await page.locator('[name=phone]').fill(phone);
+  await page.locator('[name=password]').fill(password);
+  await click('تسجيل الدخول');
+  await page.waitForURL(origin + '/orders');
+  assert.equal((await page.request.get(origin + '/api/orders/' + id)).status(), 200);
   console.log('Socket.IO connections', sockets);
   assert.deepEqual(errors, []);
+  assert.ok(sockets > 0);
   console.log('PASS isolated browser + revoked session + role boundaries + three roles', id);
 } catch (e) {
   console.error((await page.locator('main').innerText()).slice(-265));

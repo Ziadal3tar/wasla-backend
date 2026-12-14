@@ -32,6 +32,7 @@ For a local tour with the [frontend](https://github.com/Ziadal3tar/wasla-fronten
 | ORIGIN | Exact browser origin, including scheme and optional port |
 | PORT / NODE_ENV | Local port and development, test or production |
 | PORTFOLIO_MODE | Explicit true for the isolated public installation only |
+| PORTFOLIO_SOCKET_ORIGIN | Public HTTPS origin of the Socket.IO server, set in vercel.json |
 | IDENTITY_KEY | Private random 32-byte hex key for synthetic encrypted files. Keep outside Git |
 | WASLA_KEY_DIR / WASLA_PUSH_DIR | External key directories for private deployments only |
 
@@ -43,4 +44,4 @@ Run **npm run check**, **npm run build**, **npm test**. The suite creates dispos
 
 ## Deployment
 
-The Vercel entry point in api/index.mjs requires portfolio mode. Inject secrets into production only. Use the pooled Neon endpoint in Frankfurt. Run **npm run initialize:cloud** once on a trusted machine using the portfolio environment. Deploy the main branch and verify readiness. The tour processes due events on inbox and market reads and reconciles open clients periodically across instances. Private installations use the persistent Node server and workers. This portfolio is for synthetic exploration only.
+The Vercel entry point in api/index.mjs requires portfolio mode. Inject secrets into production only. Use the pooled Neon endpoint in Frankfurt. Run **npm run initialize:cloud** once on a trusted machine using the portfolio environment. Deploy the main branch and verify readiness. REST uses a same-origin rewrite. WebSocket connects directly after a single-use, 30-second ticket exchange. No session cookie is exposed to JavaScript. The tour processes due events on inbox and market reads and reconciles open clients periodically across instances. Private installations use the persistent Node server and workers. This portfolio is for synthetic exploration only.
