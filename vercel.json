@@ -1,0 +1,18 @@
+{
+  "regions": [
+    "fra1"
+  ],
+  "buildCommand": "npm run build",
+  "functions": {
+    "api/index.mjs": {
+      "maxDuration": 60,
+      "includeFiles": "{dist/**,migrations/**,development.sql}"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api"
+    }
+  ]
+}

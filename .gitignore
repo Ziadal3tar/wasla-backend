@@ -1,0 +1,25 @@
+/node_modules/
+/.angular/
+/dist/
+
+backend/node_modules/
+backend/dist/
+.env
+.env.*
+!.env.example
+.pg*/
+*.log
+
+
+# External operational material (defence in depth)
+*.key
+*.active
+*.wbackup
+*.wbackup.part
+*.dump
+*.pgpass
+
+*.vapid
+
+.vercel/
+coverage/
