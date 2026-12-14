@@ -14,5 +14,8 @@
       "source": "/(.*)",
       "destination": "/api"
     }
-  ]
+  ],
+  "env": {
+    "PORTFOLIO_SOCKET_ORIGIN": "https://wasla-api-ziad.vercel.app"
+  }
 }

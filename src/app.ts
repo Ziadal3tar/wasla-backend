@@ -6,7 +6,7 @@ import express, { type Request, type Response, type ErrorRequestHandler } from '
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
-import { restrict, config } from './portfolio.js';
+import { restrict, clientConfig, issueSocket } from './portfolio.js';
 import { env, pool, transaction, portfolio } from './db.js';
 import { application, decision, decide } from './reviews.js';
 import {
@@ -64,7 +64,7 @@ export function createApp() {
       return next(new Failure(403, 'origin'));
     next();
   });
-  app.get('/api/portfolio', (_, res) => res.json(config));
+  app.get('/api/portfolio', (req, res) => res.json(clientConfig(req)));
   if (portfolio) app.use(express.json({ limit: '24kb' }), restrict);
   app.post(
     '/api/driver/settlements',
@@ -301,6 +301,13 @@ export function createApp() {
     },
     'Operations only. Process-local HTTP counters and pool saturation.',
   );
+  if (portfolio)
+    route(
+      'portfolio/socket',
+      z.strictObject({}),
+      (req) => issueSocket(req),
+      'Single-use Socket.IO handshake ticket for the active customer session. Expires in 30 seconds.',
+    );
   route('health', null, async () => ({ ok: true }), 'Liveness');
   route(
     'health/ready',

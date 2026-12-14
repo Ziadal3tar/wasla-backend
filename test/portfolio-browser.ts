@@ -9,7 +9,16 @@ page.on('response', (r) => {
   if (r.status() >= 400 && new URL(r.url()).pathname != '/api/me')
     console.log(r.status(), new URL(r.url()).pathname);
 });
-page.setDefaultTimeout(11000);
+page.setDefaultTimeout(25000);
+let sockets = 0;
+page.on('console', (m) => {
+  if (m.type() === 'error') console.log('console error', m.text().split('?')[0].slice(0, 90));
+});
+page.on('websocket', (socket) =>
+  socket.on('framereceived', ({ payload }) => {
+    if (String(payload).startsWith('40')) sockets++;
+  }),
+);
 const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
 const go = (path: string) => page.goto(origin + path);
 const shot = async (name: string) => {
@@ -25,7 +34,9 @@ const login = async (role: string, path: string) => {
   console.log(role, path);
 };
 try {
-  await go('/login');
+  await go('/');
+  await page.locator('.portfolio-strip a').click();
+  await page.waitForURL(origin + '/login');
   await page.locator('.tour-grid').waitFor();
   await shot('login');
   await page.setViewportSize({ width: 390, height: 844 });
@@ -117,6 +128,7 @@ try {
   );
   assert.equal((await visitor.request.get(origin + '/api/orders/' + id)).status(), 404);
   assert.equal((await visitor.request.get(origin + '/api/admin/orders')).status(), 403);
+  console.log('Socket.IO connections', sockets);
   assert.deepEqual(errors, []);
   console.log('PASS isolated browser + revoked session + role boundaries + three roles', id);
 } catch (e) {

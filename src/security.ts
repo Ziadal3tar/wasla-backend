@@ -159,11 +159,18 @@ export async function authorized(
   role?: string,
   permission?: 'can_finance' | 'can_manage_accounts' | 'can_review' | 'can_identity',
 ) {
+  return authorizedDigest(sessionId(req), role, permission);
+}
+export async function authorizedDigest(
+  digest: string,
+  role?: string,
+  permission?: 'can_finance' | 'can_manage_accounts' | 'can_review' | 'can_identity',
+) {
   const row = (
     await pool.query(
       `SELECT a.*,identity_status(a.id) AS effective FROM sessions s JOIN accounts a ON a.id=s.account_id
  WHERE s.digest=$1 AND s.expires>now() AND NOT a.suspended AND (a.role<>'admin' OR s.second_factor OR ((NOT $2 OR ($3 AND a.phone='01000000003')) AND a.mfa_key IS NULL))`,
-      [sessionId(req), production, portfolio && !!tour.getStore()],
+      [digest, production, portfolio && !!tour.getStore()],
     )
   ).rows[0];
   if (!row) throw new Failure(401, 'expired');

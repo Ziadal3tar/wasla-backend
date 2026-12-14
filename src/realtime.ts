@@ -2,9 +2,9 @@ import { startPush, visible } from './push.js';
 import { startDeadlines } from './deadlines.js';
 import type { Server as HttpServer } from 'node:http';
 import { Server, type Socket } from 'socket.io';
-import { resolveSpace } from './portfolio.js';
-import { env, portfolio, tour } from './db.js';
-import { authorized, sessionId } from './security.js';
+import { consumeSocket, resolveSpace } from './portfolio.js';
+import { env, portfolio, tour, raw } from './db.js';
+import { authorizedDigest, sessionId } from './security.js';
 import { changes, participant, type Hint } from './communication.js';
 import { orderId } from './orders.js';
 
@@ -21,11 +21,16 @@ export function attachRealtime(server: HttpServer) {
   });
   io.use(async (socket, next) => {
     try {
-      if (portfolio) {
+      socket.data.sid = sessionId(socket.request);
+      if (portfolio && socket.handshake.auth.ticket) {
+        const pass = await consumeSocket(socket.handshake.auth.ticket);
+        socket.data.sid = pass.sid;
+        socket.data.schema = pass.workspace;
+      } else if (portfolio) {
         socket.data.schema = await resolveSpace(socket.request);
         if (!socket.data.schema) throw Error();
       }
-      socket.data.actor = (await scoped(socket, () => authorized(socket.request, 'customer'))).id;
+      socket.data.actor = (await scoped(socket, () => authorizedDigest(socket.data.sid, 'customer'))).id;
       next();
     } catch {
       next(new Error('forbidden'));
@@ -36,8 +41,16 @@ export function attachRealtime(server: HttpServer) {
   }
   async function valid(socket: Socket, hint?: Hint) {
     try {
-      if (portfolio && (await resolveSpace(socket.request)) !== socket.data.schema) throw Error();
-      const user = await scoped(socket, () => authorized(socket.request, 'customer'));
+      if (
+        portfolio &&
+        !(
+          await raw.query('SELECT 1 FROM public.portfolio_tours WHERE name=$1 AND until>now()', [
+            socket.data.schema,
+          ])
+        ).rowCount
+      )
+        throw Error();
+      const user = await scoped(socket, () => authorizedDigest(socket.data.sid, 'customer'));
       if (user.id !== socket.data.actor) throw Error();
       if (
         hint?.recipient === user.id &&
@@ -49,8 +62,7 @@ export function attachRealtime(server: HttpServer) {
         if (socket.data.order === hint.order) socket.disconnect(true);
         return false;
       }
-      if (socket.data.order)
-        await scoped(socket, () => participant(sessionId(socket.request), socket.data.order));
+      if (socket.data.order) await scoped(socket, () => participant(socket.data.sid, socket.data.order));
       return socket.connected;
     } catch {
       socket.disconnect(true);
@@ -73,7 +85,7 @@ export function attachRealtime(server: HttpServer) {
         const revision = (socket.data.revision = (socket.data.revision ?? 0) + 1);
         const id = orderId.parse(value);
         if (!(await valid(socket))) throw Error();
-        await scoped(socket, () => participant(sessionId(socket.request), id));
+        await scoped(socket, () => participant(socket.data.sid, id));
         if (!socket.connected || revision !== socket.data.revision) return;
         if (socket.data.order) socket.leave('chat:' + (socket.data.schema ?? '') + socket.data.order);
         socket.data.order = id;

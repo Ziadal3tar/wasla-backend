@@ -3,7 +3,7 @@ import { parseCookie } from 'cookie';
 import type { Request, RequestHandler } from 'express';
 import { portfolio, raw, production, tour } from './db.js';
 import { seed, visitors } from './portfolio-seed.js';
-import { Failure, phone } from './security.js';
+import { Failure, phone, authorized, sessionId, cookie } from './security.js';
 import { processDue } from './deadlines.js';
 
 const space = production ? '__Host-wasla-space' : 'wasla_space';
@@ -75,14 +75,15 @@ async function allocate(token: string) {
   return name;
 }
 const allowed =
-  /^\/api\/(auth\/login|logout|orders|favorites\/(check|remove)|driver\/availability|driver\/orders\/\d+\/(offers|decline)|orders\/\d+\/(confirm|messages|actions|cancel-pending|publish|rating|favorite)|notifications\/\d+\/read|admin\/settlements\/\d+\/decision)$/;
+  /^\/api\/(portfolio\/socket|auth\/login|logout|orders|favorites\/(check|remove)|driver\/availability|driver\/orders\/\d+\/(offers|decline)|orders\/\d+\/(confirm|messages|actions|cancel-pending|publish|rating|favorite)|notifications\/\d+\/read|admin\/settlements\/\d+\/decision)$/;
 export const phrases = ['أنا في الطريق', 'أنتظرك عند ميدان المحطة', 'وصلت، شكرًا لك', 'تمام، شكرًا'];
 function sanitize(req: Request) {
   const b = req.body;
   if (!b || typeof b !== 'object') throw restricted();
   if (req.path.endsWith('/messages') && (b.image || !phrases.includes(b.text))) throw restricted();
   if (req.path.endsWith('/decision')) {
-    b.verifiedReference = null;
+    if (b.approved) b.verifiedReference = null;
+    else delete b.verifiedReference;
     b.reason = 'قرار تجريبي';
   }
   if (req.path.endsWith('/actions')) {
@@ -149,3 +150,38 @@ export const restrict: RequestHandler = async (req, res, next) => {
   });
 };
 export const config = portfolio ? { visitors, phrases } : { visitors: [], phrases: [] };
+
+export function clientConfig(req: Request) {
+  if (!portfolio) return config;
+  const cookies = parseCookie(req.headers.cookie ?? '');
+  return {
+    ...config,
+    restore: Boolean(cookies[cookie] && cookies[space]),
+    socketOrigin: production ? process.env.PORTFOLIO_SOCKET_ORIGIN : undefined,
+  };
+}
+// Transfer session authority only once, never send an HttpOnly cookie to browser JavaScript.
+export async function issueSocket(req: Request) {
+  await authorized(req, 'customer');
+  const ticket = randomBytes(32).toString('hex');
+  await raw.query(`CREATE TABLE IF NOT EXISTS public.portfolio_socket(
+ token text PRIMARY KEY, workspace text NOT NULL REFERENCES public.portfolio_tours(name) ON DELETE CASCADE,
+ sid text NOT NULL, expires timestamptz NOT NULL)`);
+  await raw.query('DELETE FROM public.portfolio_socket WHERE expires<=now()');
+  await raw.query("INSERT INTO public.portfolio_socket VALUES ($1,$2,$3,now()+interval '30 seconds')", [
+    digest(ticket),
+    tour.getStore(),
+    sessionId(req),
+  ]);
+  return { ticket };
+}
+export async function consumeSocket(ticket: unknown) {
+  if (!portfolio || typeof ticket !== 'string' || !/^[a-f0-9]{64}$/.test(ticket)) throw restricted();
+  const result = await raw.query<{ workspace: string; sid: string }>(
+    `DELETE FROM public.portfolio_socket s USING public.portfolio_tours t
+ WHERE s.token=$1 AND s.workspace=t.name AND s.expires>now() AND t.until>now() RETURNING s.workspace,s.sid`,
+    [digest(ticket)],
+  );
+  if (!result.rowCount) throw restricted();
+  return result.rows[0];
+}
