@@ -45,3 +45,9 @@ Run **npm run check**, **npm run build**, **npm test**. The suite creates dispos
 ## Deployment
 
 The Vercel entry point in api/index.mjs requires portfolio mode. Inject secrets into production only. Use the pooled Neon endpoint in Frankfurt. Run **npm run initialize:cloud** once on a trusted machine using the portfolio environment. Deploy the main branch and verify readiness. REST uses a same-origin rewrite. WebSocket connects directly after a single-use, 30-second ticket exchange. No session cookie is exposed to JavaScript. The tour processes due events on inbox and market reads and reconciles open clients periodically across instances. Private installations use the persistent Node server and workers. This portfolio is for synthetic exploration only.
+
+### Tour lifecycle and diagnostics
+
+A new session reserves a workspace under a short allocation lock. New schemas apply the ordered migration bundle with the same SHA-256 ledger as incremental upgrades. The login path never drops schemas. Vercel waitUntil runs a bounded cleanup pass with a separate lock, one expired workspace per transaction, after a two-minute grace period. Subsequent allocations retry interrupted cleanup. A safety cap bounds residual storage to 48 workspaces including up to 24 active ones.
+
+Filter runtime logs by the X-Request-Id response header. The tourFailure record exposes only the stage, SQLSTATE when available, request ID and pool counters. Use test/portfolio-cleanup.test.ts to reproduce a backlog with 13 expired workspaces and concurrent visitors on disposable local PostgreSQL.

@@ -1,7 +1,8 @@
+import { waitUntil } from '@vercel/functions';
 import { createHash, randomBytes } from 'node:crypto';
 import { parseCookie } from 'cookie';
 import type { Request, RequestHandler } from 'express';
-import { portfolio, raw, production, tour } from './db.js';
+import { portfolio, raw, production, tour, transaction } from './db.js';
 import { seed, visitors } from './portfolio-seed.js';
 import { Failure, phone, authorized, sessionId, cookie } from './security.js';
 import { processDue } from './deadlines.js';
@@ -38,41 +39,91 @@ async function limit(key: string, max: number) {
   );
   if (hit.rows[0].hits > max) throw new Failure(429, 'slow');
 }
-async function allocate(token: string) {
-  const name = 'tour_' + randomBytes(16).toString('hex');
-  const c = await raw.connect();
-  try {
-    await c.query('begin');
-    await c.query('select pg_advisory_xact_lock(723113)');
-    const expired = await c.query(
-      "delete from public.portfolio_tours where until<now()-interval '2 minutes' returning name",
-    );
-    for (const row of expired.rows) {
+// No database message, SQL, user input, schema or cookie in operational logs.
+export function logTourError(id: unknown, phase: string, error: unknown) {
+  const code = (error as { code?: unknown })?.code;
+  console.error(
+    JSON.stringify({
+      event: 'tourFailure',
+      id,
+      phase,
+      sqlstate: typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : undefined,
+      connections: raw.totalCount,
+      waiting: raw.waitingCount,
+    }),
+  );
+}
+
+export async function cleanupExpired() {
+  if (!portfolio || tour.getStore()) throw Error('Unscoped portfolio cleanup only');
+  let removed = 0;
+  // DROP CASCADE keeps every object lock until COMMIT. One workspace per transaction.
+  for (let i = 0; i < 4; i++) {
+    const done = await transaction(async (c) => {
+      if (!(await c.query('select pg_try_advisory_xact_lock(723114) as acquired')).rows[0].acquired)
+        return false;
+      const row = (
+        await c.query(`select name from public.portfolio_tours
+ where until<now()-interval '2 minutes' order by until limit 1 for update skip locked`)
+      ).rows[0];
+      if (!row) return false;
       if (!/^tour_[0-9a-f]{32}$/.test(row.name) || row.name === lobby) throw Error('Unexpected namespace');
-      await c.query('drop schema ' + row.name + ' cascade');
-    }
-    await c.query('delete from public.portfolio_rates where until<now()');
-    if ((await c.query('select count(*) from public.portfolio_tours')).rows[0].count >= 24)
-      throw new Failure(429, 'slow');
-    await c.query('create schema ' + name);
-    await c.query("insert into public.portfolio_tours values ($1,$2,now()+interval '60 minutes')", [
-      name,
-      digest(token),
-    ]);
-    await c.query('commit');
-  } catch (err) {
-    await c.query('rollback');
-    throw err;
-  } finally {
-    c.release();
+      await c.query("set local lock_timeout='750ms'");
+      await c.query('drop schema if exists ' + row.name + ' cascade');
+      await c.query('delete from public.portfolio_tours where name=$1', [row.name]);
+      return true;
+    });
+    if (!done) break;
+    removed++;
   }
+  await raw.query('delete from public.portfolio_rates where until<now()');
+  return removed;
+}
+async function allocate(token: string, id: unknown) {
+  const name = 'tour_' + randomBytes(16).toString('hex');
+  const start = Date.now();
+  let phase = 'reserve';
   try {
-    await tour.run(name, seed);
-  } catch (err) {
-    await raw.query('update public.portfolio_tours set until=now() where name=$1', [name]);
-    throw err;
+    await transaction(async (c) => {
+      await c.query('select pg_advisory_xact_lock(723113)');
+      const counts = (
+        await c.query(
+          'select count(*) filter(where until>now()) active,count(*) total from public.portfolio_tours',
+        )
+      ).rows[0];
+      // Bound storage even if background cleanup is interrupted repeatedly.
+      if (Number(counts.active) >= 24 || Number(counts.total) >= 48) throw new Failure(429, 'slow');
+      await c.query('create schema ' + name);
+      await c.query("insert into public.portfolio_tours values ($1,$2,now()+interval '60 minutes')", [
+        name,
+        digest(token),
+      ]);
+    });
+    phase = 'migrate';
+    await tour.run(name, () =>
+      seed(() => {
+        phase = 'seed';
+      }),
+    );
+    console.log(JSON.stringify({ event: 'tourReady', id, ms: Date.now() - start }));
+    return name;
+  } catch (error) {
+    if (!(error instanceof Failure && error.status === 429)) logTourError(id, phase, error);
+    if (phase !== 'reserve')
+      await raw
+        .query('update public.portfolio_tours set until=now() where name=$1', [name])
+        .catch((e) => logTourError(id, 'expire', e));
+    throw error;
+  } finally {
+    // Vercel keeps the invocation alive after the response. Cleanup failure cannot reject login.
+    waitUntil(
+      cleanupExpired()
+        .then((removed) => {
+          if (removed) console.log(JSON.stringify({ event: 'tourCleanup', id, removed }));
+        })
+        .catch((e) => logTourError(id, 'cleanup', e)),
+    );
   }
-  return name;
 }
 const allowed =
   /^\/api\/(portfolio\/socket|identity\/inspect|auth\/login|logout|orders|favorites\/(check|remove)|driver\/availability|driver\/orders\/\d+\/(offers|decline)|orders\/\d+\/(confirm|messages|actions|cancel-pending|publish|rating|favorite)|notifications\/\d+\/read|admin\/settlements\/\d+\/decision)$/;
@@ -132,7 +183,7 @@ export const restrict: RequestHandler = async (req, res, next) => {
     if (!name) {
       await limit('new:' + ip, 4);
       const token = randomBytes(32).toString('hex');
-      name = await allocate(token);
+      name = await allocate(token, res.getHeader('X-Request-Id'));
       res.cookie(space, token, {
         httpOnly: true,
         sameSite: 'lax',

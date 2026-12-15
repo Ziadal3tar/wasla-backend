@@ -22,7 +22,12 @@ export const portfolio = process.env.PORTFOLIO_MODE === 'true';
 if (portfolio) {
   const url = new URL(env.DATABASE_URL);
   if (
-    url.pathname !== '/wasla_portfolio' ||
+    (url.pathname !== '/wasla_portfolio' &&
+      !(
+        env.NODE_ENV === 'test' &&
+        url.hostname === '127.0.0.1' &&
+        /^\/wasla_portfolio_test_[a-f0-9]{20}$/.test(url.pathname)
+      )) ||
     (production && url.searchParams.get('sslmode') !== 'verify-full')
   )
     throw Error('Isolated portfolio database required');

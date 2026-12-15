@@ -6,7 +6,7 @@ import express, { type Request, type Response, type ErrorRequestHandler } from '
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
-import { restrict, clientConfig, issueSocket } from './portfolio.js';
+import { restrict, clientConfig, issueSocket, logTourError } from './portfolio.js';
 import { env, pool, transaction, portfolio } from './db.js';
 import { application, decision, decide } from './reviews.js';
 import {
@@ -506,7 +506,8 @@ export function createApp() {
           ? new Failure(400, 'input')
           : new Failure(503, 'unavailable');
     if (failure.status >= 500)
-      console.error({ id: res.getHeader('X-Request-Id'), error: err.constructor.name });
+      if (portfolio) logTourError(res.getHeader('X-Request-Id'), 'request', err);
+      else console.error({ id: res.getHeader('X-Request-Id'), error: err.constructor.name });
     res.status(failure.status).json({ error: failure.code });
   };
   app.use(errors);

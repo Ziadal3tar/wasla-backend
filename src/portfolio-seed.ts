@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import type { Request } from 'express';
 import { hash, cookie } from './security.js';
 import { pool, tour, portfolio } from './db.js';
-import { migrate } from './migrations.js';
+import { migrate, migrateFreshTour } from './migrations.js';
 import { createOrder, orderInput } from './orders.js';
 import { submit, confirm, cancelPending } from './offers.js';
 import { execute, command } from './execution.js';
@@ -21,14 +21,23 @@ export const visitors = ['customer', 'driver', 'admin'].map((role, i) => ({
   phone: '0100000000' + (i + 1),
   password: 'WaslaTour' + (i + 1),
 }));
-export async function seed() {
+// Only the public fixture accounts reuse their Argon2 hashes within a warm process.
+let demoHashes: Promise<string[]> | undefined;
+export async function seed(afterFreshMigration?: () => void) {
   if (!portfolio || !tour.getStore()) throw Error('Tour only');
-  await migrate();
+  if (afterFreshMigration) {
+    await migrateFreshTour();
+    afterFreshMigration();
+  } else await migrate();
   if ((await pool.query('select 1 from accounts limit 1')).rowCount) return;
   await pool.query((await readFile('development.sql', 'utf8')).replace(/^(BEGIN|COMMIT);/gm, ''));
   const villageId = '10000000-0000-4000-8000-000000000003',
     village = 'المعادي';
   const ids: string[] = [];
+  const hashes = await (demoHashes ??= Promise.all(visitors.map((v) => hash(v.password))).catch((e) => {
+    demoHashes = undefined;
+    throw e;
+  }));
   for (const [i, name] of [
     'سلمى عادل',
     'عمر نبيل',
@@ -55,7 +64,7 @@ export async function seed() {
           [
             '0100000000' + (i + 1),
             name,
-            await hash(visitors[i]?.password ?? uuid()),
+            hashes[i] ?? (await hash(uuid())),
             i === 2 ? 'admin' : 'customer',
             i === 2,
             driver ? (i === 5 ? 'waiting' : 'approved') : null,
