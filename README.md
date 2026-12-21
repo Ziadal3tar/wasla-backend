@@ -7,7 +7,7 @@ A Node.js modular monolith for local rides, parcel delivery and shopping. Explor
 - Express 5, TypeScript, Zod, PostgreSQL, pg and versioned SQL migrations. Orders keep historical addresses and commission snapshots. Order and driver locks serialize confirmation against cancellations and conflicting bookings.
 - Cookie sessions, Argon2id, administrator MFA, recovery, encrypted identity documents, audited reviews, disputes and penalties.
 - Participant-only order chat, notifications, Socket.IO, durable reminder and Web Push jobs. Driver statements include accruals and reviewed settlements. Payments take place outside the platform.
-- The public portfolio routes every browser to an expiring PostgreSQL schema. A second HttpOnly cookie selects its workspace. SET LOCAL binds queries to one transaction, including on pooled connections. Demo administrators have a restricted write allowlist. The public build rejects personal uploads, recovery, registrations, configuration writes and real outbound messages.
+- The public portfolio routes every browser to an expiring PostgreSQL schema. A second HttpOnly cookie selects its workspace. SET LOCAL binds queries to one transaction, including on pooled connections. Demo administrators have a restricted write allowlist. A tour can update its own service area, content and operating policies. Personal uploads, recovery, registration, permanent suspensions and external transfers remain unavailable. Settlement submissions use a server-generated test image. Anonymous order links resolve a token digest to the issuing workspace and cannot outlive it.
 
 ## Installation and database
 
@@ -40,7 +40,7 @@ For a local tour with the [frontend](https://github.com/Ziadal3tar/wasla-fronten
 
 [Live readiness](https://wasla-api-ziad.vercel.app/api/health/ready) · [API configuration](https://wasla-api-ziad.vercel.app/api/portfolio). Access authenticated endpoints through the frontend same-origin proxy. The contract covers the full application. Public tour restrictions apply even when a route is described there.
 
-Run **npm run check**, **npm run build**, **npm test**. The suite creates disposable databases on loopback only. Use development mode and leave PORTFOLIO_MODE off. Install Chrome and clone the frontend alongside this repository to run **npm run e2e**. Test an initialized tour separately via **npm run e2e:portfolio**, optionally with TOUR_ORIGIN.
+Run **npm run check**, **npm run build**, **npm test**. The suite creates disposable databases on loopback only. Use development mode and leave PORTFOLIO_MODE off. Install Chrome and clone the frontend alongside this repository to run **npm run e2e**. Test an initialized tour separately via **npm run e2e:portfolio**, optionally with TOUR_ORIGIN. Run **npm run e2e:tour** on a fresh local tour server to cover all three services, village management, guest help, sharing, settlements and account controls. The latter only accepts loopback URLs. Run browser suites separately and allow a minute between bursts from the same IP.
 
 ## Deployment
 

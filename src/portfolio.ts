@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { parseCookie } from 'cookie';
 import type { Request, RequestHandler } from 'express';
 import { portfolio, raw, production, tour, transaction } from './db.js';
-import { seed, visitors } from './portfolio-seed.js';
+import { seed, tourProof, visitors } from './portfolio-seed.js';
 import { Failure, phone, authorized, sessionId, cookie } from './security.js';
 import { processDue } from './deadlines.js';
 
@@ -125,22 +125,74 @@ async function allocate(token: string, id: unknown) {
     );
   }
 }
-const allowed =
-  /^\/api\/(portfolio\/socket|identity\/inspect|auth\/login|logout|orders|favorites\/(check|remove)|driver\/availability|driver\/orders\/\d+\/(offers|decline)|orders\/\d+\/(confirm|messages|actions|cancel-pending|publish|rating|favorite)|notifications\/\d+\/read|admin\/settlements\/\d+\/decision)$/;
+// The tour is a second boundary. Each ordinary handler still authenticates and authorizes its actor.
+const writes = [
+  /^\/api\/(portfolio\/socket|identity\/inspect|auth\/login|logout|security\/revoke|orders|favorites\/(check|remove))$/,
+  /^\/api\/driver\/(availability|return-home|settlements|apply|orders\/\d+\/(offers|decline))$/,
+  /^\/api\/orders\/\d+\/(confirm|messages|actions|cancel-pending|publish|rating|favorite|share)$/,
+  /^\/api\/(notifications\/\d+\/read|addresses(?:\/[0-9a-f-]{36}(?:\/remove)?)?|violations\/\d+\/appeal|tickets(?:\/\d+\/actions)?)$/,
+  /^\/api\/admin\/(coverage|help|trust|decision|discipline|violations(?:\/\d+\/(review|clear))?|tickets\/\d+\/apply)$/,
+  /^\/api\/admin\/(collection|finance\/[0-9a-f-]{36}\/corrections|settlements\/\d+\/decision)$/,
+];
+function demoText(value: unknown) {
+  if (typeof value !== 'string' || /@|https?:|www\.|(?:\p{N}[\s().+-]*){6}/iu.test(value))
+    throw new Failure(400, 'demoText');
+}
 export const phrases = ['أنا في الطريق', 'أنتظرك عند ميدان المحطة', 'وصلت، شكرًا لك', 'تمام، شكرًا'];
 function sanitize(req: Request) {
   const b = req.body;
   if (!b || typeof b !== 'object') throw restricted();
+  if (
+    req.path === '/api/admin/decision' &&
+    (!['driver', 'change'].includes(b.kind) || b.status === 'suspended')
+  )
+    throw restricted();
+  if (req.path === '/api/admin/violations' && b.permanent) throw restricted();
+  if (req.path === '/api/driver/settlements' && (b.proof !== 'demo' || b.reference !== null))
+    throw restricted();
+  if (req.path === '/api/driver/apply') {
+    b.name = 'سائق تجريبي';
+    b.vehicle = 'سيارة زرقاء تجريبية';
+    delete b.walletPhone;
+  }
+  if (req.path === '/api/admin/coverage' && b.data) {
+    if (b.kind === 'village') demoText(b.data.name);
+    if (b.kind === 'village' || b.kind === 'region') demoText(b.data.area);
+  }
+  if (req.path === '/api/admin/help' && b.content) Object.values(b.content).forEach(demoText);
+  if (req.path === '/api/admin/collection') {
+    b.destination = 'WASLA-DEMO';
+    b.label = 'وسيلة تجريبية فقط';
+  }
+  if (req.path.startsWith('/api/addresses') && !req.path.endsWith('/remove')) {
+    demoText(b.label);
+    b.street = 'شارع الربيع';
+    b.landmark = 'ميدان المحطة';
+    b.notes = '';
+  }
+  if (req.path === '/api/tickets') {
+    if (b.images && (!Array.isArray(b.images) || b.images.length)) throw restricted();
+    b.details = 'بلاغ تجريبي عن الخدمة';
+  }
+  if (req.path.startsWith('/api/tickets/')) {
+    b.body = 'متابعة تجريبية للشكوى';
+    if (b.note) b.note = 'ملاحظة تجريبية';
+  }
+  if (b.evidence) b.evidence = 'دليل تجريبي';
+  if (b.externalRef) demoText(b.externalRef);
+  if (req.path !== '/api/tickets' && b.reason) demoText(b.reason);
   if (req.path.endsWith('/messages') && (b.image || !phrases.includes(b.text))) throw restricted();
-  if (req.path.endsWith('/decision')) {
+  if (req.path.startsWith('/api/admin/settlements/') && req.path.endsWith('/decision')) {
     if (b.approved) b.verifiedReference = null;
     else delete b.verifiedReference;
-    b.reason = 'قرار تجريبي';
   }
-  if (req.path.endsWith('/actions')) {
+  if (req.path.startsWith('/api/orders/') && req.path.endsWith('/actions')) {
     for (const key of ['reason', 'holder', 'reference']) if (b[key]) b[key] = 'تجربة وصلة';
     if (Array.isArray(b.lines))
-      b.lines.forEach((p: { name: string }, i: number) => (p.name = 'صنف ' + (i + 1)));
+      b.lines.forEach((p: { name: string }, i: number) => {
+        if (!p || typeof p !== 'object') throw restricted();
+        p.name = 'بديل ' + (i + 1);
+      });
   }
   if (req.path === '/api/orders' || req.path === '/api/favorites/check') {
     for (const p of [b.pickup, b.destination]) {
@@ -160,7 +212,10 @@ function sanitize(req: Request) {
     if (b.kind === 'shopping') {
       b.shop = 'متجر الربيع';
       if (Array.isArray(b.products))
-        b.products.forEach((p: { name: string }, i: number) => (p.name = 'صنف ' + (i + 1)));
+        b.products.forEach((p: { name: string }, i: number) => {
+          if (!p || typeof p !== 'object') throw restricted();
+          p.name = 'صنف ' + (i + 1);
+        });
     }
   }
 }
@@ -168,13 +223,18 @@ export const restrict: RequestHandler = async (req, res, next) => {
   if (!portfolio) throw restricted();
   const ip = (production && req.get('x-vercel-forwarded-for')) || req.ip || 'unknown';
   await limit(ip, 360);
+  if (req.path === '/api/shared/read' && req.method === 'POST') {
+    // This handler only reads the public projection. It never establishes a tour or a session.
+    return next();
+  }
   if (req.method !== 'GET' && req.method !== 'HEAD') {
-    if (req.method !== 'POST' || !allowed.test(req.path)) throw restricted();
+    if (req.method !== 'POST' || !writes.some((pattern) => pattern.test(req.path))) throw restricted();
     sanitize(req);
   }
-  if (['/api/health', '/api/openapi.json', '/api/health/ready', '/api/coverage'].includes(req.path))
+  if (['/api/health', '/api/openapi.json', '/api/health/ready'].includes(req.path))
     return tour.run(lobby, next);
   let name = await resolveSpace(req);
+  if (req.path === '/api/coverage' || req.path === '/api/help') return tour.run(name ?? lobby, next);
   if (req.path === '/api/auth/login' && req.method === 'POST') {
     await limit('login:' + ip, 20);
     const number = phone.parse(req.body.phone);
@@ -196,6 +256,7 @@ export const restrict: RequestHandler = async (req, res, next) => {
   if (!name) throw new Failure(401, 'expired');
   if (req.method === 'POST') await limit('writes:' + name, 60);
   await tour.run(name, async () => {
+    if (req.path === '/api/driver/settlements' && req.method === 'POST') req.body.proof = await tourProof();
     if (req.path === '/api/notifications' || req.path === '/api/driver/market') await processDue();
     next();
   });

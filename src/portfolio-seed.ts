@@ -23,6 +23,18 @@ export const visitors = ['customer', 'driver', 'admin'].map((role, i) => ({
 }));
 // Only the public fixture accounts reuse their Argon2 hashes within a warm process.
 let demoHashes: Promise<string[]> | undefined;
+export async function tourProof() {
+  return (
+    await sharp(
+      Buffer.from(
+        '<svg width="480" height="220"><rect width="480" height="220" fill="#def7ed"/><text x="40" y="115" font-size="32">WASLA DEMO ONLY</text></svg>',
+      ),
+    )
+      .png()
+      .toBuffer()
+  ).toString('base64');
+}
+
 export async function seed(afterFreshMigration?: () => void) {
   if (!portfolio || !tour.getStore()) throw Error('Tour only');
   if (afterFreshMigration) {
@@ -108,15 +120,7 @@ export async function seed(afterFreshMigration?: () => void) {
     await execute({ id: driver, role: 'customer' }, trip, command.parse({ version, action }));
   await feedback(owner, trip, { score: 5 });
   await feedback(owner, trip, { saved: true });
-  const proof = (
-    await sharp(
-      Buffer.from(
-        '<svg width="480" height="220"><rect width="480" height="220" fill="#def7ed"/><text x="40" y="115" font-size="32">WASLA DEMO ONLY</text></svg>',
-      ),
-    )
-      .png()
-      .toBuffer()
-  ).toString('base64');
+  const proof = await tourProof();
   await identity.submit({ headers: { cookie: cookie + '=' + token } } as Request, {
     kind: 'identity',
     attempt: uuid(),

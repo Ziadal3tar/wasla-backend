@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { pool, env, transaction } from './db.js';
+import { pool, env, transaction, portfolio, raw, tour } from './db.js';
 import { Failure } from './security.js';
 
 export const policy = z.strictObject({
@@ -139,6 +139,11 @@ export async function manageShare(owner: string, id: number, action?: 'issue' | 
     if (!row) throw new Failure(404, 'missing');
     if (action === 'revoke') {
       await c.query('DELETE FROM order_shares WHERE order_id=$1', [id]);
+      if (portfolio && (await c.query("SELECT to_regclass('public.portfolio_shares') AS name")).rows[0].name)
+        await c.query('DELETE FROM public.portfolio_shares WHERE workspace=$1 AND order_id=$2', [
+          tour.getStore(),
+          id,
+        ]);
       return { ok: true };
     }
     if (row.status !== 'assigned' && (action || row.status !== 'completed'))
@@ -146,16 +151,44 @@ export async function manageShare(owner: string, id: number, action?: 'issue' | 
     const data = publicView(row);
     if (!action) return { data, minutes: row.minutes, expiresAt: row.expiry?.toISOString() ?? null };
     const token = randomBytes(32).toString('base64url');
+    const deadline = portfolio
+      ? 'LEAST(share_now()+make_interval(mins=>$3), (SELECT until FROM public.portfolio_tours WHERE name=$4))'
+      : 'share_now()+make_interval(mins=>$3)';
     const saved = await c.query(
       `INSERT INTO order_shares(order_id,digest,expires_at)
-    VALUES($1,$2,share_now()+make_interval(mins=>$3))
+    VALUES($1,$2,${deadline})
     ON CONFLICT(order_id) DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at RETURNING expires_at`,
-      [id, hash(token), row.minutes],
+      [id, hash(token), row.minutes, ...(portfolio ? [tour.getStore()] : [])],
     );
+    if (portfolio) {
+      // Only a digest routes the anonymous reader. The tour's order_shares remains authoritative.
+      await c.query('SELECT pg_advisory_xact_lock(723115)');
+      await c.query(`CREATE TABLE IF NOT EXISTS public.portfolio_shares(
+        workspace text REFERENCES public.portfolio_tours(name) ON DELETE CASCADE,
+        order_id integer NOT NULL, digest bytea UNIQUE NOT NULL, PRIMARY KEY(workspace,order_id))`);
+      await c.query(
+        `INSERT INTO public.portfolio_shares VALUES ($1,$2,$3)
+        ON CONFLICT(workspace,order_id) DO UPDATE SET digest=excluded.digest`,
+        [tour.getStore(), id, hash(token)],
+      );
+    }
     return { data, minutes: row.minutes, expiresAt: saved.rows[0].expires_at.toISOString(), token };
   });
 }
 export async function readShare(token: string) {
+  if (!portfolio) return publicShare(token);
+  if (!(await raw.query("SELECT to_regclass('public.portfolio_shares') AS table_name")).rows[0].table_name)
+    throw new Failure(404, 'shareClosed');
+  const space = (
+    await raw.query(
+      'SELECT workspace FROM public.portfolio_shares s JOIN public.portfolio_tours t ON t.name=s.workspace WHERE s.digest=$1 AND t.until>clock_timestamp()',
+      [hash(token)],
+    )
+  ).rows[0]?.workspace;
+  if (!space) throw new Failure(404, 'shareClosed');
+  return tour.run(space, () => publicShare(token));
+}
+async function publicShare(token: string) {
   const row = (
     await pool.query(
       `SELECT ${fields},s.expires_at,
