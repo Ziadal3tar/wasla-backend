@@ -1,5 +1,6 @@
 import { requireIdentity } from './identity.js';
-import { addressFields } from './addresses.js';
+import { official, dispatchZone } from './dispatch.js';
+import { addressFields, place } from './addresses.js';
 import { notify } from './communication.js';
 import { context, availability } from './eligibility.js';
 import { driverName } from './feedback.js';
@@ -13,11 +14,19 @@ import { Failure, phone, name } from './security.js';
 const text = (max: number) => z.string().trim().min(1).max(max);
 export const money = z.int().min(100).max(10000000);
 const address = z.strictObject({
-  villageId: z.uuid(),
-  village: text(75),
-  landmark: addressFields.landmark,
+  villageId: z.uuid().nullish(),
+  village: place.describe(
+    'General locality visible to candidate drivers. Keep door details and contact information in private fields.',
+  ),
+  landmark: z.string().trim().max(100).default(''),
   street: addressFields.street.optional(),
   notes: addressFields.notes.optional(),
+});
+const startPoint = address.extend({
+  zoneId: z
+    .uuid()
+    .optional()
+    .describe('Optional reception village for a custom pickup. Does not replace the written address.'),
 });
 const common = {
   favoriteId: z
@@ -41,14 +50,14 @@ export const orderInput = z.discriminatedUnion('kind', [
   z.strictObject({
     ...common,
     kind: z.literal('ride'),
-    pickup: address,
+    pickup: startPoint,
     passengers: z.int().min(1).max(20),
     luggage: z.string().trim().max(150),
   }),
   z.strictObject({
     ...common,
     kind: z.literal('parcel'),
-    pickup: address,
+    pickup: startPoint,
     parcelDescription: text(250),
     recipientName: name,
     recipientPhone: phone,
@@ -57,9 +66,7 @@ export const orderInput = z.discriminatedUnion('kind', [
   z.strictObject({
     ...common,
     kind: z.literal('shopping'),
-    pickup: address
-      .extend({ landmark: z.string().trim().max(100) })
-      .describe('Village where shopping starts, even without a named shop'),
+    pickup: startPoint.describe('Village where shopping starts, even without a named shop'),
     products: z
       .array(z.strictObject({ name: text(80), quantity: z.int().min(1).max(999) }))
       .min(1)
@@ -228,7 +235,7 @@ export async function createOrder(owner: string, key: string, input: Input) {
         instant,
         kind,
         from.id,
-        to.id,
+        to?.id ?? null,
         pricePiasters,
         budget,
         commission,
@@ -271,13 +278,13 @@ export async function repeatSource(owner: string, id: number) {
   if (!source) throw new Failure(404, 'missing');
   return source;
 }
-export async function readOrders(owner: string | null, id?: number, before?:number) {
+export async function readOrders(owner: string | null, id?: number, before?: number) {
   return (
     await pool.query<Row>(
       select +
         ` WHERE ($1::uuid IS NULL OR owner_id=$1)
  AND ($2::integer IS NULL OR o.id=$2) AND ($3::integer IS NULL OR o.id<$3) ORDER BY o.id DESC LIMIT 50`,
-      [owner, id ?? null,before??null],
+      [owner, id ?? null, before ?? null],
     )
   ).rows.map(present);
 }
@@ -313,17 +320,20 @@ async function prepare(c: PoolClient, owner: string, input: Input) {
     throw new Failure(409, 'orderingBlocked');
   const { kind, pickup, destination, scheduledAt, pricePiasters } = input;
   const ctx = input.favoriteId ? await favoriteContext(c, owner, input.favoriteId) : null;
-  const config = ctx?.config ?? (await coverage(c, [pickup.villageId, destination.villageId]));
+  const config = ctx?.config ?? (await coverage(c));
   const p = config.policy;
   if (!p.enabled[kind]) throw new Failure(409, 'service');
-  const [from, to] = checkRoute(config, pickup.villageId, destination.villageId);
-  if (pickup.village !== from.name || destination.village !== to.name) throw new Failure(409, 'renamed');
+  const origin = official(config, pickup);
+  const end = official(config, destination);
+  const instant = await cairo(c, scheduledAt);
+  const zone =
+    origin?.id ?? (await dispatchZone(c, config, owner, input, end?.id ?? null, instant, ctx?.village));
+  const [from, to] = checkRoute(config, zone, end?.id ?? null);
   const budget = input.kind === 'shopping' ? input.budgetPiasters : null;
   if (budget !== null) {
     if (budget > p.purchaseMax) throw new Failure(400, 'budget');
     if (budget > p.purchaseVerificationLimit) await requireIdentity(c, owner);
   }
-  const instant = await cairo(c, scheduledAt);
   const commission = Date.now() < p.freeFrom + p.freeDays * 86400000 ? 0 : p.commissionPiasters[kind];
   const terms = {
     serviceMinutes: p.serviceMinutes[kind],
@@ -337,7 +347,7 @@ async function prepare(c: PoolClient, owner: string, input: Input) {
       {
         owner_id: owner,
         origin: from.id,
-        destination: to.id,
+        destination: to?.id ?? null,
         kind,
         scheduled_at: instant,
         details: input,
@@ -353,8 +363,14 @@ async function prepare(c: PoolClient, owner: string, input: Input) {
     pricePiasters: undefined,
     budgetPiasters: undefined,
     scheduledAt: undefined,
-    pickup: { ...pickup, area: from.area },
-    destination: { ...destination, area: to.area },
+    pickup: {
+      ...pickup,
+      villageId: origin?.id,
+      area: origin?.area,
+      zoneId: origin ? undefined : pickup.zoneId,
+      dispatchVillage: origin ? undefined : from.name,
+    },
+    destination: { ...destination, villageId: to?.id, area: to?.area },
   };
 
   return { instant, kind, from, to, pricePiasters, budget, commission, details, terms, p };

@@ -356,7 +356,7 @@ export async function execute(user: { id: string; role: string }, id: number, in
           "SELECT (policy->>'temporaryVillageMinutes')::int AS minutes FROM service_config FOR SHARE",
         )
       ).rows[0];
-      const grant = o.destination !== account.home_village && minutes > 0;
+      const grant = !!o.destination && o.destination !== account.home_village && minutes > 0;
       await c.query(
         'UPDATE accounts SET temporary_village=$2,temporary_order_id=$3,temporary_until=$4 WHERE id=$1',
         [

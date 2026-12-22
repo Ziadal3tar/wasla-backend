@@ -24,7 +24,7 @@ type Job = {
   id: number;
   owner_id: string;
   origin: string;
-  destination: string;
+  destination: string | null;
   kind: 'ride' | 'parcel' | 'shopping';
   scheduled_at: Date | null;
   details: z.infer<typeof orderInput>;
@@ -56,6 +56,17 @@ async function lockedOrder(c: PoolClient, id: number, owner?: string) {
   return o;
 }
 
+// The general label is user supplied. Do not expose contact strings or apartment details.
+function publicPlace(point: Job['details']['pickup']) {
+  if (point.villageId) return point.village;
+  const general = point.village
+    .split(
+      /(?:https?:|www\.|\S+@|(?:\p{N}[\s().+-]*){6}|(?:^|\s)(?:هاتف|موبايل|تليفون|شقة|شقه|عمارة|عماره|الدور|منزل|بيت رقم|بناية|الطابق|apartment|flat|floor)\s)/iu,
+    )[0]
+    .trim();
+  return general || 'مكان مخصص';
+}
+
 function pricing(o: Job) {
   const d = o.details;
   // Never spread details here. Even luggage, product and parcel text may contain contact information.
@@ -63,8 +74,8 @@ function pricing(o: Job) {
     orderId: o.id,
     ...(o.direct_state === 'waiting' ? { replyUntil: o.reply_until!.toISOString() } : {}),
     kind: o.kind,
-    origin: d.pickup.village,
-    destination: d.destination.village,
+    origin: publicPlace(d.pickup),
+    destination: publicPlace(d.destination),
     payment: d.payment,
     scheduledAt: o.scheduled_at?.toISOString() ?? null,
     pricePiasters: o.price_piasters,
@@ -91,6 +102,7 @@ export function market(id: string) {
         ? (
             await c.query<Job>(
               `SELECT * FROM orders WHERE status='awaiting_offers' AND origin=$1 AND owner_id<>$2
+ AND NOT EXISTS (SELECT FROM public_declines WHERE driver_id=$2 AND order_id=orders.id)
  AND (direct_state IS NULL OR direct_state='published' OR
  (direct_state='waiting' AND direct_driver_id=$2 AND reply_until>clock_timestamp()))
  ORDER BY id DESC`,
@@ -149,6 +161,11 @@ export function submit(driver: string, id: number, input: z.infer<typeof quoteIn
     if (o.status !== 'awaiting_offers') throw new Failure(409, 'assigned');
     if (exclusive !== (input.scope === 'exclusive') || (exclusive && o.direct_state !== 'waiting'))
       throw new Failure(409, 'invitationChanged');
+    if (
+      !exclusive &&
+      (await c.query('SELECT FROM public_declines WHERE driver_id=$1 AND order_id=$2', [driver, id])).rowCount
+    )
+      throw new Failure(409, 'declinedPublic');
     const previous = (
       await c.query<Quote & { notice_source: number; continued_notice: number | null }>(
         "SELECT * FROM offers WHERE order_id=$1 AND driver_id=$2 AND status='active' FOR UPDATE",
@@ -171,9 +188,10 @@ export function submit(driver: string, id: number, input: z.infer<typeof quoteIn
     if (previous) await c.query("UPDATE offers SET status='replaced' WHERE id=$1", [previous.id]);
     const fresh = !previous || previous.expires_at <= ctx.now;
     // A renewal changes the confirmation UUID. Keep the pending device notice if its terms still hold.
-    const continued = !fresh && previous.price_piasters === input.pricePiasters && previous.eta === input.eta
-      ? previous.continued_notice ?? previous.notice_source
-      : null;
+    const continued =
+      !fresh && previous.price_piasters === input.pricePiasters && previous.eta === input.eta
+        ? (previous.continued_notice ?? previous.notice_source)
+        : null;
     const result = await c.query<Quote & { notice_source: number }>(
       `INSERT INTO offers(order_id,driver_id,price_piasters,eta,issued_at,expires_at,continued_notice)
  VALUES($1,$2,$3,$4,$5,$5::timestamptz+$6*interval '1 minute',$7) RETURNING *`,
@@ -200,7 +218,7 @@ export function choices(owner: string, id: number) {
     const o = (await c.query<Job>('SELECT * FROM orders WHERE owner_id=$1 AND id=$2', [owner, id])).rows[0];
     if (!o) throw new Failure(404, 'missing');
     if (o.status !== 'awaiting_offers') return [];
-    const config = await coverage(c, [o.origin, o.destination]);
+    const config = await coverage(c, o.destination ? [o.origin, o.destination] : undefined);
     const candidates = (
       await c.query<
         Driver & TrustRow & { quote_id: string; eta: number; expires_at: Date; price_piasters: number }
@@ -337,9 +355,30 @@ export async function confirm(owner: string, id: number, input: z.infer<typeof c
   return (await readOrders(owner, id))[0];
 }
 
-export function decline(driver: string, id: number) {
+export function decline(driver: string, id: number, scope: 'public' | 'exclusive' = 'exclusive') {
   return transaction(async (c, after) => {
     const o = await lockedOrder(c, id);
+    if (scope === 'public') {
+      if (o.direct_state && o.direct_state !== 'published') throw new Failure(404, 'missing');
+      if (o.status !== 'awaiting_offers')
+        throw new Failure(409, o.status === 'cancelled' ? 'orderCancelled' : 'assigned');
+      const ctx = await context(c, driver, false);
+      if (!availability(ctx, o, 1)) throw new Failure(404, 'missing');
+      if (
+        (
+          await c.query(
+            "SELECT FROM offers WHERE order_id=$1 AND driver_id=$2 AND status='active' AND expires_at>clock_timestamp()",
+            [id, driver],
+          )
+        ).rowCount
+      )
+        throw new Failure(409, 'quoteChanged');
+      await c.query('INSERT INTO public_declines(driver_id,order_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [
+        driver,
+        id,
+      ]);
+      return { ok: true };
+    }
     if (o.direct_driver_id !== driver) throw new Failure(404, 'missing');
     const approved = await c.query(
       "SELECT 1 FROM accounts WHERE id=$1 AND driver_status='approved' AND NOT suspended FOR SHARE",

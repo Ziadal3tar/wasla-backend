@@ -394,7 +394,7 @@ export function orderRoutes(app: Express, paths: Record<string, unknown>) {
     schema(z.array(savedAddress)),
     async (req) => addresses(await user(req)),
   );
-  register('addresses', 'Add a private address. No order is created.', addressInput, changed, async (req) =>
+  register('addresses', 'Save a private address by official villageId or free-form village name. Does not create a village.', addressInput, changed, async (req) =>
     saveAddress(await user(req), addressInput.parse(req.body)),
   );
   register(
@@ -427,7 +427,7 @@ export function orderRoutes(app: Express, paths: Record<string, unknown>) {
         request: z
           .looseObject({ kind: z.enum(['ride', 'parcel', 'shopping']) })
           .describe(
-            'Immutable service inputs including pickup and destination with villageId, village, area, landmark, optional street and notes.',
+            'Immutable service inputs including pickup and destination with optional villageId, village, optional pickup zoneId, area, landmark, optional street and notes.',
           ),
         pricePiasters: z.int(),
         budgetPiasters: z.int().nullable(),
@@ -622,14 +622,14 @@ export function orderRoutes(app: Express, paths: Record<string, unknown>) {
     ok,
     async (req) => preview(await user(req), orderInput.parse(req.body)),
   );
+  const refusal=z.strictObject({scope:z.enum(['exclusive','public']).default('exclusive')});
   register(
     'driver/orders/:id/decline',
-    'Intended driver only before reply deadline. Order remains private.',
-    empty,
+    'Exclusive by default. Public hides an unquoted request only for the current eligible driver.',
+    refusal,
     ok,
     async (req) => {
-      empty.parse(req.body);
-      return decline(await user(req), id(req));
+      return decline(await user(req), id(req), refusal.parse(req.body).scope);
     },
     pathId,
   );

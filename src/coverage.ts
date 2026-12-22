@@ -45,7 +45,7 @@ export const coverageSchema = z.object({
   routes: z.array(route),
   pausedRegions: z.array(text),
 });
-type Coverage = z.infer<typeof coverageSchema>;
+export type Coverage = z.infer<typeof coverageSchema>;
 export function villageKey(s: string) {
   return s
     .normalize('NFKC')
@@ -67,14 +67,18 @@ export async function coverage(c: PoolClient, pair?: [string, string]): Promise<
   const routes = (
     await c.query(
       'SELECT origin AS "from",destination AS "to",enabled FROM corridors WHERE ($1::uuid IS NULL OR (origin=$1 AND destination=$2)) ORDER BY origin,destination',
-      [pair?.[0]??null,pair?.[1]??null],
+      [pair?.[0] ?? null, pair?.[1] ?? null],
     )
   ).rows;
   const pausedRegions = (await c.query('SELECT name FROM regions WHERE NOT enabled')).rows.map((r) => r.name);
   return { ...config, villages, routes, pausedRegions };
 }
-export function checkRoute(state: Coverage, from: string, to: string) {
+export function checkRoute(state: Coverage, from: string, to: string | null) {
   const [a, b] = [from, to].map((id) => state.villages.find((v) => v.id === id));
+  if (to === null) {
+    if (!a?.enabled || state.pausedRegions.includes(a.area)) throw new Failure(409, 'village');
+    return [a, null] as const;
+  }
   if (
     !a ||
     !b ||
@@ -86,7 +90,7 @@ export function checkRoute(state: Coverage, from: string, to: string) {
     throw new Failure(409, 'village');
   const rule = state.routes.find((r) => r.from === from && r.to === to);
   if (!(rule?.enabled ?? (from === to || (!a.restricted && !b.restricted)))) throw new Failure(409, 'route');
-  return [a, b];
+  return [a, b] as const;
 }
 export async function configure(actor: string, input: z.infer<typeof change>) {
   try {

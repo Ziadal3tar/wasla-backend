@@ -1,3 +1,4 @@
+import { migrate } from './migrations.js';
 import { waitUntil } from '@vercel/functions';
 import { createHash, randomBytes } from 'node:crypto';
 import { parseCookie } from 'cookie';
@@ -23,12 +24,15 @@ export async function initialize() {
 export async function resolveSpace(req: Pick<Request, 'headers'>) {
   const token = parseCookie(req.headers.cookie ?? '')[space];
   if (!token) return;
-  return (
-    await raw.query<{ name: string }>(
-      'select name from public.portfolio_tours where lease=$1 and until>now()',
+  const active = (
+    await raw.query<{ name: string; current_schema_ready: boolean }>(
+      `select name,to_regclass(format('%I.public_declines',name)) is not null as current_schema_ready from public.portfolio_tours where lease=$1 and until>now()`,
       [digest(token)],
     )
-  ).rows[0]?.name;
+  ).rows[0];
+  // A browser can retain an isolated schema from the previous deployment for up to an hour.
+  if (active && !active.current_schema_ready) await tour.run(active.name, () => migrate());
+  return active?.name;
 }
 async function limit(key: string, max: number) {
   const hit = await raw.query(
@@ -166,9 +170,7 @@ function sanitize(req: Request) {
   }
   if (req.path.startsWith('/api/addresses') && !req.path.endsWith('/remove')) {
     demoText(b.label);
-    b.street = 'شارع الربيع';
-    b.landmark = 'ميدان المحطة';
-    b.notes = '';
+    for (const field of ['village', 'landmark', 'street', 'notes']) if (b[field]) demoText(b[field]);
   }
   if (req.path === '/api/tickets') {
     if (b.images && (!Array.isArray(b.images) || b.images.length)) throw restricted();
@@ -197,9 +199,7 @@ function sanitize(req: Request) {
   if (req.path === '/api/orders' || req.path === '/api/favorites/check') {
     for (const p of [b.pickup, b.destination]) {
       if (!p || typeof p !== 'object') throw restricted();
-      p.landmark = p === b.pickup ? 'ميدان المحطة' : 'حديقة النيل';
-      delete p.street;
-      delete p.notes;
+      for (const field of ['village', 'landmark', 'street', 'notes']) if (p[field]) demoText(p[field]);
     }
     if (b.other) b.other = { name: 'نور عادل', phone: '01000000004' };
     if (b.kind === 'parcel')

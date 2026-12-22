@@ -61,10 +61,58 @@ try {
     await p.locator('[data-role=' + role + ']').click();
     await p.waitForURL(origin + path);
   }
-  if (process.argv.includes('--controls')) {
+  if (process.argv.includes('--scheduled')) {
+    for (const [index, kind] of ['ride', 'parcel', 'shopping'].entries()) {
+      await go(c, '/request/' + kind);
+      const fill = (key: string, value: string) => field(c, key).fill(value);
+      await fill('pickup-village', 'ميدان التجربة');
+      await fill('destination-village', 'بجوار الجامعة');
+      await fill('proposedPrice', '60');
+      if (kind === 'ride') await fill('passengers', '2');
+      if (kind === 'parcel') await fill('parcelDescription', 'كتب');
+      if (kind === 'shopping') {
+        await fill('product-0', 'خبز');
+        await fill('quantity-0', '2');
+        await fill('budget', '80');
+      }
+      await field(c, 'timing').selectOption('scheduled');
+      await fill('scheduledAt', '2090-06-1' + index + 'T13:00');
+      await field(c, 'payment').selectOption('wallet');
+      await button(c, 'راجع الطلب').click();
+      const { id } = await write(c, 'أرسل الطلب', 'orders');
+      await go(d, '/drive/orders/' + id);
+      await d
+        .getByText(/ميدان التجربة.*بجوار الجامعة/)
+        .first()
+        .waitFor();
+      await write(d, 'إرسال العرض', 'driver/orders/' + id + '/offers');
+      await go(c, '/orders/' + id);
+      await c.locator('.offer-option').click();
+      await write(c, 'تأكيد اختيار السائق', 'orders/' + id + '/confirm');
+      await go(d, '/drive/bookings');
+      await d
+        .getByText('#' + id, { exact: true })
+        .first()
+        .waitFor();
+      await go(a, '/admin/orders/' + id);
+      await a.reload();
+      await a
+        .getByText(/بجوار الجامعة/)
+        .first()
+        .waitFor();
+      assert.equal((await (await a.request.get(origin + '/api/orders/' + id)).json()).status, 'assigned');
+      console.log('scheduled custom', kind, id, 'PASS');
+    }
+    assert.deepEqual(issues, []);
+  } else if (process.argv.includes('--controls')) {
     await go(d, '/drive');
     await write(d, 'أوقف استقبال طلبات جديدة', 'driver/availability');
     await write(d, 'فعّل متاح الآن', 'driver/availability');
+    await go(d, '/drive/orders/6');
+    await write(d, 'رفض الطلب وإخفاؤه عندي', 'driver/orders/6/decline');
+    await d.reload();
+    await d.getByText('الطلب غير متاح حاليًا.').first().waitFor();
+    assert.equal((await (await c.request.get(origin + '/api/orders/6')).json()).status, 'awaiting_offers');
     await go(c, '/request/ride');
     await field(c, 'pickup-village').fill('المعادي');
     await field(c, 'destination-village').fill('المعادي');
@@ -162,13 +210,41 @@ try {
     await write(a, 'احفظ المسار', 'admin/coverage');
     await go(c, '/addresses');
     await field(c, 'label').fill('العمل');
-    await field(c, 'village').fill(village);
+    await button(c, 'اقتراحات القرى').click();
+    await c.locator('wasla-place .options button').filter({ hasText: village }).click();
+    await c.waitForFunction(
+      (v) => document.querySelector<HTMLInputElement>('[name=village]')?.value === v,
+      village,
+    );
+    assert.equal(await field(c, 'village').inputValue(), village);
+    await field(c, 'village').fill('ميدان التجربة');
+    await field(c, 'street').fill('باب داخلي');
+    await field(c, 'landmark').fill('مدخل خاص');
     const addr = await write(c, 'احفظ العنوان', 'addresses');
     await c.reload();
     const row = c.locator('article').filter({ hasText: 'العمل' });
+    await row.getByText(/ميدان التجربة/).waitFor();
     await row.getByText('عدّل').click();
+    await c.waitForFunction(()=>document.querySelector<HTMLInputElement>('[name=label]')?.value==='العمل' &&
+      document.querySelector<HTMLInputElement>('[name=village]')?.value==='ميدان التجربة');
+    await field(c,'label').clear();
+    await field(c, 'village').fill('ساحة الربيع');
     await field(c, 'label').fill('الشغل');
+    assert.equal(await field(c,'label').inputValue(),'الشغل');
     await write(c, 'احفظ العنوان', 'addresses/' + addr.id);
+    await c.reload();
+    await c
+      .getByText(/ساحة الربيع/)
+      .first()
+      .waitFor();
+    await go(c, '/request/ride');
+    await field(c, 'pickup-saved').selectOption({ label: 'الشغل' });
+    await c.waitForFunction(
+      () => document.querySelector<HTMLInputElement>('[name=pickup-village]')?.value === 'ساحة الربيع',
+    );
+    assert.equal(await field(c, 'pickup-village').inputValue(), 'ساحة الربيع');
+    assert.equal(await field(c, 'pickup-street').inputValue(), 'باب داخلي');
+    await go(c, '/addresses');
     c.once('dialog', (dialog) => void dialog.accept());
     await c.locator('article').filter({ hasText: 'الشغل' }).getByText('احذف').click();
     await c.getByRole('heading', { name: 'الشغل' }).waitFor({ state: 'detached' });
@@ -195,8 +271,10 @@ try {
     for (const kind of ['ride', 'parcel', 'shopping']) {
       await go(c, '/request/' + kind);
       const fill = (n: string, v: string) => field(c, n).fill(v);
-      await fill('pickup-village', 'المعادي');
-      await fill('destination-village', kind === 'ride' ? village : 'المعادي');
+      await fill('pickup-village', 'ساحة الربيع');
+      if (kind === 'ride') await field(c, 'dispatchZone').selectOption({ label: 'المعادي · القاهرة' });
+      await fill('pickup-street', 'باب داخلي');
+      await fill('destination-village', kind === 'ride' ? village : 'حدائق الاختبار');
       if (kind !== 'shopping') await fill('pickup-landmark', 'الميدان');
       await fill('destination-landmark', 'مدرسة');
       await fill('proposedPrice', '70');
@@ -216,6 +294,11 @@ try {
         .filter({ hasText: '#' + id })
         .getByText('تفاصيل الطلب')
         .click();
+      await d
+        .getByText(/ساحة الربيع/)
+        .first()
+        .waitFor();
+      assert(!(await d.locator('main').innerText()).includes('باب داخلي'));
       await field(d, 'offerMode').selectOption('alternative');
       await field(d, 'offerPrice').fill('80');
       await field(d, 'eta').fill('6');
@@ -277,7 +360,10 @@ try {
       ] as const) {
         await go(p, path + id);
         await p.locator('wasla-execution').waitFor();
-        assert.equal((await (await p.request.get(origin + '/api/orders/' + id)).json()).status, 'completed');
+        const actual = await (await p.request.get(origin + '/api/orders/' + id)).json();
+        assert.equal(actual.status, 'completed');
+        assert.equal(actual.request.pickup.village, 'ساحة الربيع');
+        assert.equal(actual.request.pickup.street, 'باب داخلي');
       }
       console.log(kind, id, 'completed');
       // Split the synthetic burst across real IP rate windows without changing the server limit.

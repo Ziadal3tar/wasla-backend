@@ -5,7 +5,7 @@ import { checkRoute, coverage } from './coverage.js';
 type RequestSlot = {
   owner_id: string;
   origin: string;
-  destination: string;
+  destination: string | null;
   kind: 'ride' | 'parcel' | 'shopping';
   scheduled_at: Date | null;
   details: { payment: string };

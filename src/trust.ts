@@ -70,7 +70,7 @@ export const shared = z.strictObject({ data: visitor, expiresAt: z.iso.datetime(
 
 // Never project raw profile text, contact JSON or order details into the response.
 const fields = `o.kind,o.execution->>'phase' AS phase,o.driver_contact->>'driver' AS driver,
- o.driver_contact->>'vehicle' AS vehicle,o.details->'destination'->>'village' AS destination,
+ o.driver_contact->>'vehicle' AS vehicle,CASE WHEN o.destination IS NULL THEN 'وجهة مخصصة' ELSE o.details->'destination'->>'village' END AS destination,
  (SELECT min(happened_at) FROM order_events WHERE order_id=o.id AND actor='driver' AND command->>'action'='start') AS started`;
 function publicView(row: {
   kind: string;
